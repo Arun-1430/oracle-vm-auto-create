@@ -31,6 +31,12 @@ jobs:
       - name: Install OCI SDK
         run: pip install oci
 
+      - name: Show workflow trigger information
+        run: |
+          echo "Trigger: ${{ github.event_name }}"
+          echo "UTC time:"
+          date -u
+
       - name: Attempt Oracle provisioning
         env:
           OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
