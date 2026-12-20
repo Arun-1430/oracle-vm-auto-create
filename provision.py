@@ -90,10 +90,18 @@ def main():
         print("Lifecycle state:", response.data.lifecycle_state)
 
     except oci.exceptions.ServiceError as e:
-        if e.code in ("OutOfHostCapacity", "InsufficientCapacity"):
-            print("Oracle capacity unavailable. Will retry next schedule.")
-        else:
-            raise
+    message = (e.message or "").lower()
+
+    if (
+        e.code in ("OutOfHostCapacity", "InsufficientCapacity")
+        or "out of host capacity" in message
+    ):
+        print("Oracle A1 capacity unavailable.")
+        print("Will retry during the next scheduled run.")
+    else:
+        print("Oracle API error:", e.code)
+        print("Status:", e.status)
+        raise
 
     finally:
         if key_file and os.path.exists(key_file):
