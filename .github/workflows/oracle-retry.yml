@@ -2,10 +2,9 @@
 name: Oracle A1 Flex Auto Provision
 
 on:
-  schedule:
-    - cron: "7,22,37,52 * * * *"
-
   workflow_dispatch:
+  schedule:
+    - cron: '*/15 * * * *'
 
 permissions:
   contents: read
