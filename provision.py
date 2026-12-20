@@ -14,20 +14,37 @@ VOLUME_NAME = "market-data-storage-150gb"
 REGION = "ap-mumbai-1"
 SHAPE = "VM.Standard.A1.Flex"
 
-# A1 Always Free resource configuration
+# Strict Always Free target
 OCPUS = 2
 MEMORY_GB = 12
 
-# OCI minimum boot volume is 50 GB
 BOOT_VOLUME_GB = 50
-
-# Combined boot + data storage = 200 GB
 DATA_VOLUME_GB = 150
 
 RETRYABLE_CODES = (
     "OutOfHostCapacity",
     "InsufficientCapacity",
 )
+
+MAX_VM_WAIT_ATTEMPTS = 30
+MAX_VOLUME_WAIT_ATTEMPTS = 30
+WAIT_SECONDS = 20
+
+
+# ==========================================
+# CAPACITY ERROR DETECTION
+# ==========================================
+
+def is_capacity_error(error):
+
+    message = (error.message or "").lower()
+
+    return (
+        error.code in RETRYABLE_CODES
+        or "out of host capacity" in message
+        or "insufficient capacity" in message
+    )
+
 
 # ==========================================
 # MAIN
@@ -75,7 +92,7 @@ def main():
         block = oci.core.BlockstorageClient(config)
 
         # ==================================
-        # FIND AVAILABILITY DOMAIN
+        # GET ALL AVAILABILITY DOMAINS
         # ==================================
 
         ads = identity.list_availability_domains(
@@ -84,16 +101,20 @@ def main():
 
         if not ads:
             raise RuntimeError(
-                "No availability domain found"
+                "No availability domains found."
             )
 
-        ad = ads[0].name
-
         print("Region:", REGION)
-        print("Availability domain:", ad)
+        print("Available ADs:", len(ads))
+
+        for index, domain in enumerate(ads, 1):
+            print(
+                "AD", index, ":", domain.name
+            )
 
         # ==================================
-        # CHECK EXISTING INSTANCE
+        # CHECK EXISTING INSTANCES
+        # ACROSS ALL AVAILABILITY DOMAINS
         # ==================================
 
         instances = compute.list_instances(
@@ -102,69 +123,167 @@ def main():
         ).data
 
         vm = None
+        ad = None
+
+        terminated_found = False
 
         for existing in instances:
 
-            if existing.availability_domain == ad:
+            if existing.lifecycle_state == "TERMINATED":
+                terminated_found = True
+                continue
 
-                vm = existing
+            print(
+                "Existing instance found:",
+                existing.id,
+                existing.lifecycle_state
+            )
 
-                if existing.lifecycle_state == "TERMINATED":
-                    raise RuntimeError(
-                        "Existing instance is terminated. "
-                        "Review it before provisioning again."
-                    )
+            vm = existing
+            ad = existing.availability_domain
 
-                print(
-                    "Existing instance:",
-                    existing.id,
-                    existing.lifecycle_state
-                )
+            break
 
-                break
+        if vm is None and terminated_found:
+
+            raise RuntimeError(
+                "A terminated instance with this name exists. "
+                "Review it before provisioning again."
+            )
 
         # ==================================
-        # CREATE VM IF NOT PRESENT
+        # TRY ALL ADS FOR A1 FLEX
         # ==================================
 
         if vm is None:
 
-            print("Requesting A1 Flex instance...")
+            print("===================================")
+            print("STARTING MULTI-AD A1 PROVISIONING")
+            print("===================================")
 
-            details = oci.core.models.LaunchInstanceDetails(
+            for index, domain in enumerate(ads, 1):
 
-                availability_domain=ad,
-                compartment_id=compartment,
-                display_name=INSTANCE_NAME,
+                current_ad = domain.name
 
-                shape=SHAPE,
+                print("-----------------------------------")
+                print(
+                    "Trying AD:",
+                    current_ad
+                )
 
-                shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(
-                    ocpus=OCPUS,
-                    memory_in_gbs=MEMORY_GB
-                ),
+                print(
+                    "Attempt:",
+                    index,
+                    "of",
+                    len(ads)
+                )
 
-                source_details=oci.core.models.InstanceSourceViaImageDetails(
-                    source_type="image",
-                    image_id=image,
-                    boot_volume_size_in_gbs=BOOT_VOLUME_GB
-                ),
+                try:
 
-                create_vnic_details=oci.core.models.CreateVnicDetails(
-                    subnet_id=subnet,
-                    assign_public_ip=True
-                ),
+                    details = (
+                        oci.core.models.LaunchInstanceDetails(
 
-                metadata={
-                    "ssh_authorized_keys": ssh_key
-                }
-            )
+                            availability_domain=current_ad,
+                            compartment_id=compartment,
+                            display_name=INSTANCE_NAME,
 
-            response = compute.launch_instance(details)
+                            shape=SHAPE,
 
-            vm = response.data
+                            shape_config=(
+                                oci.core.models
+                                .LaunchInstanceShapeConfigDetails(
+                                    ocpus=OCPUS,
+                                    memory_in_gbs=MEMORY_GB
+                                )
+                            ),
 
-            print("VM creation submitted:", vm.id)
+                            source_details=(
+                                oci.core.models
+                                .InstanceSourceViaImageDetails(
+                                    source_type="image",
+                                    image_id=image,
+                                    boot_volume_size_in_gbs=BOOT_VOLUME_GB
+                                )
+                            ),
+
+                            create_vnic_details=(
+                                oci.core.models.CreateVnicDetails(
+                                    subnet_id=subnet,
+                                    assign_public_ip=True
+                                )
+                            ),
+
+                            metadata={
+                                "ssh_authorized_keys": ssh_key
+                            }
+                        )
+                    )
+
+                    response = compute.launch_instance(
+                        details
+                    )
+
+                    vm = response.data
+                    ad = current_ad
+
+                    print("===================================")
+                    print("A1 INSTANCE REQUEST ACCEPTED")
+                    print("===================================")
+
+                    print("VM OCID:", vm.id)
+                    print("Availability domain:", ad)
+
+                    break
+
+                except oci.exceptions.ServiceError as e:
+
+                    if is_capacity_error(e):
+
+                        print(
+                            "A1 capacity unavailable in:",
+                            current_ad
+                        )
+
+                        print(
+                            "OCI message:",
+                            e.message
+                        )
+
+                        print(
+                            "Trying next availability domain..."
+                        )
+
+                        continue
+
+                    raise
+
+            # ==================================
+            # ALL ADS EXHAUSTED
+            # ==================================
+
+            if vm is None:
+
+                print("===================================")
+                print("NO A1 CAPACITY AVAILABLE")
+                print("===================================")
+
+                print(
+                    "All Mumbai availability domains "
+                    "were attempted."
+                )
+
+                print(
+                    "Next retry will happen in the "
+                    "next scheduled workflow."
+                )
+
+                return
+
+        else:
+
+            print("Reusing existing VM.")
+            print("VM OCID:", vm.id)
+            print("Availability domain:", ad)
 
         # ==================================
         # WAIT FOR VM TO BECOME RUNNING
@@ -172,11 +291,14 @@ def main():
 
         print("Waiting for VM to become RUNNING...")
 
-        for attempt in range(30):
+        for attempt in range(MAX_VM_WAIT_ATTEMPTS):
 
             vm = compute.get_instance(vm.id).data
 
-            print("VM state:", vm.lifecycle_state)
+            print(
+                "VM state:",
+                vm.lifecycle_state
+            )
 
             if vm.lifecycle_state == "RUNNING":
                 break
@@ -185,20 +307,23 @@ def main():
                 "TERMINATED",
                 "TERMINATING"
             ):
+
                 raise RuntimeError(
-                    "VM entered state: " + vm.lifecycle_state
+                    "VM entered state: "
+                    + vm.lifecycle_state
                 )
 
-            time.sleep(20)
+            time.sleep(WAIT_SECONDS)
 
         else:
 
             print("VM is still provisioning.")
-            print("Check Oracle Console before next action.")
+            print("Check Oracle Console.")
             return
 
         # ==================================
-        # CREATE DATA BLOCK VOLUME
+        # FIND EXISTING DATA VOLUME
+        # IN THE SAME AVAILABILITY DOMAIN
         # ==================================
 
         volumes = block.list_volumes(
@@ -208,35 +333,57 @@ def main():
 
         data_volume = next(
             (
-                v for v in volumes
-                if v.display_name == VOLUME_NAME
+                volume
+                for volume in volumes
+                if volume.display_name == VOLUME_NAME
             ),
             None
         )
+
+        # ==================================
+        # CREATE DATA VOLUME IF MISSING
+        # ==================================
 
         if data_volume is None:
 
             print("Creating 150 GB data volume...")
 
-            volume_details = oci.core.models.CreateVolumeDetails(
+            volume_details = (
+                oci.core.models.CreateVolumeDetails(
 
-                availability_domain=ad,
-                compartment_id=compartment,
-                display_name=VOLUME_NAME,
-                size_in_gbs=DATA_VOLUME_GB
+                    availability_domain=ad,
+                    compartment_id=compartment,
+                    display_name=VOLUME_NAME,
+                    size_in_gbs=DATA_VOLUME_GB
 
+                )
             )
 
-            volume_response = block.create_volume(
+            response = block.create_volume(
                 volume_details
             )
 
-            data_volume = volume_response.data
+            data_volume = response.data
 
             print(
                 "Volume creation submitted:",
                 data_volume.id
             )
+
+        else:
+
+            print(
+                "Existing data volume found:",
+                data_volume.id
+            )
+
+            if data_volume.size_in_gbs != DATA_VOLUME_GB:
+
+                raise RuntimeError(
+                    "Existing volume size does not match "
+                    "the expected 150 GB. "
+                    "Review it before continuing."
+                )
 
         # ==================================
         # WAIT FOR VOLUME AVAILABLE
@@ -244,7 +391,7 @@ def main():
 
         print("Waiting for data volume...")
 
-        for attempt in range(30):
+        for attempt in range(MAX_VOLUME_WAIT_ATTEMPTS):
 
             data_volume = block.get_volume(
                 data_volume.id
@@ -259,11 +406,12 @@ def main():
                 break
 
             if data_volume.lifecycle_state == "FAULTY":
+
                 raise RuntimeError(
-                    "Block volume is faulty"
+                    "Block volume is faulty."
                 )
 
-            time.sleep(20)
+            time.sleep(WAIT_SECONDS)
 
         else:
 
@@ -281,13 +429,17 @@ def main():
         ).data
 
         attached = any(
-            a.volume_id == data_volume.id
-            and a.lifecycle_state in (
+            attachment.volume_id == data_volume.id
+            and attachment.lifecycle_state in (
                 "ATTACHED",
                 "ATTACHING"
             )
-            for a in attachments
+            for attachment in attachments
         )
+
+        # ==================================
+        # ATTACH DATA VOLUME
+        # ==================================
 
         if not attached:
 
@@ -295,10 +447,12 @@ def main():
 
             attachment_details = (
                 oci.core.models.AttachVolumeDetails(
+
                     instance_id=vm.id,
                     volume_id=data_volume.id,
                     type="paravirtualized",
                     display_name=VOLUME_NAME
+
                 )
             )
 
@@ -326,8 +480,15 @@ def main():
         print("VM OCID:", vm.id)
         print("VM state:", vm.lifecycle_state)
 
+        print("Availability domain:", ad)
+
         print("Data volume OCID:", data_volume.id)
-        print("Data volume size:", data_volume.size_in_gbs, "GB")
+
+        print(
+            "Data volume size:",
+            data_volume.size_in_gbs,
+            "GB"
+        )
 
         print("OCPUs:", OCPUS)
         print("RAM:", MEMORY_GB, "GB")
@@ -335,22 +496,21 @@ def main():
         print("Boot volume:", BOOT_VOLUME_GB, "GB")
         print("Data volume:", DATA_VOLUME_GB, "GB")
 
-        print("Total storage:", BOOT_VOLUME_GB + DATA_VOLUME_GB, "GB")
+        print(
+            "Total storage:",
+            BOOT_VOLUME_GB + DATA_VOLUME_GB,
+            "GB"
+        )
 
         print("Next: Format and mount data volume.")
 
     # ==================================
-    # OCI API ERROR HANDLING
+    # GLOBAL OCI ERROR HANDLING
     # ==================================
 
     except oci.exceptions.ServiceError as e:
 
-        message = (e.message or "").lower()
-
-        if (
-            e.code in RETRYABLE_CODES
-            or "out of host capacity" in message
-        ):
+        if is_capacity_error(e):
 
             print("Oracle host capacity unavailable.")
             print("Retry during the next scheduled workflow.")
