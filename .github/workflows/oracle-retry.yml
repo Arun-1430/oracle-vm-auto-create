@@ -3,7 +3,8 @@ name: Oracle A1 Flex Auto Provision
 
 on:
   schedule:
-    - cron: "17,47 * * * *"
+    - cron: "*/15 * * * *"
+
   workflow_dispatch:
 
 permissions:
@@ -41,4 +42,5 @@ jobs:
           OCI_SUBNET: ${{ secrets.OCI_SUBNET }}
           OCI_IMAGE: ${{ secrets.OCI_IMAGE }}
           OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+
         run: python provision.py

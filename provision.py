@@ -5,7 +5,7 @@ import tempfile
 import oci
 
 # ==========================================
-# MARKET DATA ENGINE - ORACLE CONFIGURATION
+# MARKET DATA ENGINE - ORACLE ALWAYS FREE
 # ==========================================
 
 INSTANCE_NAME = "market-data-engine-a1"
@@ -14,10 +14,14 @@ VOLUME_NAME = "market-data-storage-150gb"
 REGION = "ap-mumbai-1"
 SHAPE = "VM.Standard.A1.Flex"
 
+# A1 Always Free resource configuration
 OCPUS = 2
 MEMORY_GB = 12
 
-BOOT_VOLUME_GB = 46
+# OCI minimum boot volume is 50 GB
+BOOT_VOLUME_GB = 50
+
+# Combined boot + data storage = 200 GB
 DATA_VOLUME_GB = 150
 
 RETRYABLE_CODES = (
@@ -35,17 +39,24 @@ def main():
 
     try:
 
-        # Load OCI private key
+        # ==================================
+        # LOAD OCI PRIVATE KEY
+        # ==================================
+
         with tempfile.NamedTemporaryFile(
             mode="w",
             delete=False
         ) as f:
+
             f.write(os.environ["OCI_PRIVATE_KEY"])
             key_file = f.name
 
         os.chmod(key_file, 0o600)
 
-        # OCI authentication
+        # ==================================
+        # OCI AUTHENTICATION
+        # ==================================
+
         config = {
             "user": os.environ["OCI_USER"],
             "fingerprint": os.environ["OCI_FINGERPRINT"],
@@ -72,7 +83,9 @@ def main():
         ).data
 
         if not ads:
-            raise RuntimeError("No availability domain found")
+            raise RuntimeError(
+                "No availability domain found"
+            )
 
         ad = ads[0].name
 
@@ -179,6 +192,7 @@ def main():
             time.sleep(20)
 
         else:
+
             print("VM is still provisioning.")
             print("Check Oracle Console before next action.")
             return
@@ -219,11 +233,16 @@ def main():
 
             data_volume = volume_response.data
 
-            print("Volume creation submitted:", data_volume.id)
+            print(
+                "Volume creation submitted:",
+                data_volume.id
+            )
 
         # ==================================
         # WAIT FOR VOLUME AVAILABLE
         # ==================================
+
+        print("Waiting for data volume...")
 
         for attempt in range(30):
 
@@ -231,15 +250,23 @@ def main():
                 data_volume.id
             ).data
 
+            print(
+                "Volume state:",
+                data_volume.lifecycle_state
+            )
+
             if data_volume.lifecycle_state == "AVAILABLE":
                 break
 
             if data_volume.lifecycle_state == "FAULTY":
-                raise RuntimeError("Block volume is faulty")
+                raise RuntimeError(
+                    "Block volume is faulty"
+                )
 
             time.sleep(20)
 
         else:
+
             print("Block volume is still provisioning.")
             return
 
@@ -255,7 +282,10 @@ def main():
 
         attached = any(
             a.volume_id == data_volume.id
-            and a.lifecycle_state in ("ATTACHED", "ATTACHING")
+            and a.lifecycle_state in (
+                "ATTACHED",
+                "ATTACHING"
+            )
             for a in attachments
         )
 
@@ -276,11 +306,18 @@ def main():
                 attachment_details
             ).data
 
-            print("Attachment submitted:", attachment.id)
+            print(
+                "Attachment submitted:",
+                attachment.id
+            )
 
         else:
 
             print("Data volume already attached.")
+
+        # ==================================
+        # FINAL STATUS
+        # ==================================
 
         print("===================================")
         print("PROVISIONING REQUESTS COMPLETED")
@@ -288,10 +325,23 @@ def main():
 
         print("VM OCID:", vm.id)
         print("VM state:", vm.lifecycle_state)
+
         print("Data volume OCID:", data_volume.id)
-        print("Data volume size:", DATA_VOLUME_GB, "GB")
+        print("Data volume size:", data_volume.size_in_gbs, "GB")
+
+        print("OCPUs:", OCPUS)
+        print("RAM:", MEMORY_GB, "GB")
+
+        print("Boot volume:", BOOT_VOLUME_GB, "GB")
+        print("Data volume:", DATA_VOLUME_GB, "GB")
+
+        print("Total storage:", BOOT_VOLUME_GB + DATA_VOLUME_GB, "GB")
 
         print("Next: Format and mount data volume.")
+
+    # ==================================
+    # OCI API ERROR HANDLING
+    # ==================================
 
     except oci.exceptions.ServiceError as e:
 
@@ -318,6 +368,10 @@ def main():
         if key_file and os.path.exists(key_file):
             os.remove(key_file)
 
+
+# ==========================================
+# ENTRY POINT
+# ==========================================
 
 if __name__ == "__main__":
     main()
