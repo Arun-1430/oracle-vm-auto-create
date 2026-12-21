@@ -3,17 +3,12 @@ import time
 import tempfile
 import oci
 
-# ==========================================
-# MARKET DATA ENGINE - ORACLE ALWAYS FREE
-# ==========================================
-
 INSTANCE_NAME = "market-data-engine-a1"
 VOLUME_NAME = "market-data-storage-150gb"
 
 REGION = "ap-mumbai-1"
 SHAPE = "VM.Standard.A1.Flex"
 
-# Tip: Change to OCPUS = 1, MEMORY_GB = 6 if 2/12 takes too long, then resize later
 OCPUS = 2
 MEMORY_GB = 12
 
@@ -25,7 +20,6 @@ RETRYABLE_CODES = (
     "InsufficientCapacity",
 )
 
-# Retry settings for Mumbai (fits safely inside your 10-min GitHub Actions timeout)
 MAX_PROVISION_ROUNDS = 10
 PROVISION_RETRY_SECONDS = 45
 
@@ -33,10 +27,6 @@ MAX_VM_WAIT_ATTEMPTS = 30
 MAX_VOLUME_WAIT_ATTEMPTS = 30
 WAIT_SECONDS = 20
 
-
-# ==========================================
-# CAPACITY & RATE LIMIT DETECTION
-# ==========================================
 
 def is_capacity_error(error):
     message = (error.message or "").lower()
@@ -51,26 +41,16 @@ def is_rate_limit_error(error):
     return error.status == 429 or error.code == "TooManyRequests"
 
 
-# ==========================================
-# MAIN
-# ==========================================
-
 def main():
     key_file = None
 
     try:
-        # ==================================
-        # LOAD OCI PRIVATE KEY
-        # ==================================
         with tempfile.NamedTemporaryFile(mode="w", delete=False) as f:
             f.write(os.environ["OCI_PRIVATE_KEY"])
             key_file = f.name
 
         os.chmod(key_file, 0o600)
 
-        # ==================================
-        # OCI AUTHENTICATION
-        # ==================================
         config = {
             "user": os.environ["OCI_USER"],
             "fingerprint": os.environ["OCI_FINGERPRINT"],
@@ -88,9 +68,6 @@ def main():
         compute = oci.core.ComputeClient(config)
         block = oci.core.BlockstorageClient(config)
 
-        # ==================================
-        # GET ALL AVAILABILITY DOMAINS
-        # ==================================
         ads = identity.list_availability_domains(
             compartment_id=config["tenancy"]
         ).data
@@ -103,9 +80,6 @@ def main():
         for index, domain in enumerate(ads, 1):
             print("AD", index, ":", domain.name)
 
-        # ==================================
-        # CHECK EXISTING INSTANCES
-        # ==================================
         instances = compute.list_instances(
             compartment_id=compartment,
             display_name=INSTANCE_NAME
@@ -131,9 +105,6 @@ def main():
                 "Review it before provisioning again."
             )
 
-        # ==================================
-        # RETRY LOOP ACROSS ADS FOR A1 FLEX
-        # ==================================
         if vm is None:
             print("===================================")
             print("STARTING MULTI-ROUND A1 PROVISIONING")
@@ -198,9 +169,6 @@ def main():
                     print(f"Waiting {PROVISION_RETRY_SECONDS}s before next round...")
                     time.sleep(PROVISION_RETRY_SECONDS)
 
-            # ==================================
-            # ALL ROUNDS EXHAUSTED
-            # ==================================
             if vm is None:
                 print("===================================")
                 print("NO A1 CAPACITY AVAILABLE IN THIS CYCLE")
@@ -214,9 +182,6 @@ def main():
             print("VM OCID:", vm.id)
             print("Availability domain:", ad)
 
-        # ==================================
-        # WAIT FOR VM TO BECOME RUNNING
-        # ==================================
         print("Waiting for VM to become RUNNING...")
 
         for attempt in range(MAX_VM_WAIT_ATTEMPTS):
@@ -234,9 +199,6 @@ def main():
             print("VM is still provisioning. Check Oracle Console.")
             return
 
-        # ==================================
-        # FIND OR CREATE DATA VOLUME
-        # ==================================
         volumes = block.list_volumes(
             compartment_id=compartment,
             availability_domain=ad
@@ -265,9 +227,6 @@ def main():
                     "Existing volume size does not match the expected 150 GB."
                 )
 
-        # ==================================
-        # WAIT FOR VOLUME AVAILABLE
-        # ==================================
         print("Waiting for data volume...")
 
         for attempt in range(MAX_VOLUME_WAIT_ATTEMPTS):
@@ -282,3 +241,46 @@ def main():
 
             time.sleep(WAIT_SECONDS)
         else:
+            print("Block volume is still provisioning.")
+            return
+
+        attachments = compute.list_volume_attachments(
+            compartment_id=compartment,
+            availability_domain=ad,
+            instance_id=vm.id
+        ).data
+
+        attached = any(
+            attachment.volume_id == data_volume.id
+            and attachment.lifecycle_state in ("ATTACHED", "ATTACHING")
+            for attachment in attachments
+        )
+
+        if not attached:
+            print("Attaching data volume...")
+            attachment_details = oci.core.models.AttachVolumeDetails(
+                instance_id=vm.id,
+                volume_id=data_volume.id,
+                type="paravirtualized",
+                display_name=VOLUME_NAME
+            )
+            attachment = compute.attach_volume(attachment_details).data
+            print("Attachment submitted:", attachment.id)
+        else:
+            print("Data volume already attached.")
+
+        print("===================================")
+        print("PROVISIONING REQUESTS COMPLETED")
+        print("===================================")
+        print("VM OCID:", vm.id)
+        print("VM state:", vm.lifecycle_state)
+        print("Availability domain:", ad)
+        print("Data volume OCID:", data_volume.id)
+        print("Data volume size:", data_volume.size_in_gbs, "GB")
+        print("OCPUs:", OCPUS)
+        print("RAM:", MEMORY_GB, "GB")
+        print("Boot volume:", BOOT_VOLUME_GB, "GB")
+        print("Data volume:", DATA_VOLUME_GB, "GB")
+        print("Total storage:", BOOT_VOLUME_GB + DATA_VOLUME_GB, "GB")
+        print("Next: Format and mount data volume.")
+
