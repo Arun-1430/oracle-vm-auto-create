@@ -1,22 +1,21 @@
-
-name: Oracle A1 Flex Auto Provision
+name: Oracle E2.1.Micro Auto Provision
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '*/10 * * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: oracle-a1-provision
+  group: oracle-micro-provision
   cancel-in-progress: false
 
 jobs:
   provision:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
 
     steps:
       - name: Checkout repository
@@ -47,5 +46,4 @@ jobs:
           OCI_SUBNET: ${{ secrets.OCI_SUBNET }}
           OCI_IMAGE: ${{ secrets.OCI_IMAGE }}
           OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
-
         run: python provision.py
