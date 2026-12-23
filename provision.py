@@ -19,6 +19,10 @@ MEMORY_GB = 12
 BOOT_VOLUME_GB = 50
 DATA_VOLUME_GB = 100
 
+# Configured Always Free storage allowance.
+# This is a safeguard, not a guarantee of free billing.
+FREE_STORAGE_LIMIT_GB = 200
+
 RETRYABLE_CODES = (
     "OutOfHostCapacity",
     "InsufficientCapacity"
@@ -55,6 +59,106 @@ def is_rate_limit_error(error):
 
 
 # ==========================================
+# STORAGE VERIFICATION
+# ==========================================
+
+def check_storage_limit(
+    block,
+    compartment,
+    ads,
+    vm_exists
+):
+
+    total_boot = 0
+    total_block = 0
+    existing_data_volume = None
+
+    for domain in ads:
+
+        boot_volumes = block.list_boot_volumes(
+            compartment_id=compartment,
+            availability_domain=domain.name
+        ).data
+
+        for volume in boot_volumes:
+
+            if volume.lifecycle_state != "TERMINATED":
+                total_boot += volume.size_in_gbs
+
+        block_volumes = block.list_volumes(
+            compartment_id=compartment,
+            availability_domain=domain.name
+        ).data
+
+        for volume in block_volumes:
+
+            if volume.lifecycle_state == "TERMINATED":
+                continue
+
+            total_block += volume.size_in_gbs
+
+            if volume.display_name == VOLUME_NAME:
+
+                if existing_data_volume is not None:
+                    raise RuntimeError(
+                        "Multiple data volumes with the configured "
+                        "name exist. Manual verification required."
+                    )
+
+                existing_data_volume = volume
+
+    current_usage = total_boot + total_block
+
+    additional_boot = (
+        0 if vm_exists else BOOT_VOLUME_GB
+    )
+
+    additional_data = (
+        0 if existing_data_volume else DATA_VOLUME_GB
+    )
+
+    projected_usage = (
+        current_usage
+        + additional_boot
+        + additional_data
+    )
+
+    print("\n========== STORAGE CHECK ==========")
+
+    print("Existing boot storage:", total_boot, "GB")
+    print("Existing block storage:", total_block, "GB")
+    print("Current total:", current_usage, "GB")
+
+    print("Additional boot:", additional_boot, "GB")
+    print("Additional data:", additional_data, "GB")
+
+    print("Projected total:", projected_usage, "GB")
+    print("Configured limit:", FREE_STORAGE_LIMIT_GB, "GB")
+
+    print("===================================\n")
+
+    if existing_data_volume:
+
+        if existing_data_volume.size_in_gbs != DATA_VOLUME_GB:
+            raise RuntimeError(
+                "Existing data volume size does not match "
+                f"the requested {DATA_VOLUME_GB} GB."
+            )
+
+    if projected_usage > FREE_STORAGE_LIMIT_GB:
+
+        raise RuntimeError(
+            "Storage protection activated. Projected storage "
+            "exceeds the configured allowance. No new resources "
+            "should be created."
+        )
+
+    print("Storage check passed.")
+
+    return existing_data_volume
+
+
+# ==========================================
 # DATA VOLUME
 # ==========================================
 
@@ -63,47 +167,57 @@ def attach_data_volume(
     block,
     compartment,
     ad,
-    vm_id
+    vm_id,
+    existing_volume=None
 ):
 
     if DATA_VOLUME_GB <= 0:
         return None
 
-    volumes = block.list_volumes(
-        compartment_id=compartment,
-        availability_domain=ad
-    ).data
+    if existing_volume is not None:
 
-    vol = next(
-        (
-            v for v in volumes
-            if v.display_name == VOLUME_NAME
-            and v.lifecycle_state != "TERMINATED"
-        ),
-        None
-    )
+        vol = existing_volume
 
-    if vol is None:
+    else:
 
-        print(f"Creating {DATA_VOLUME_GB} GB data volume...")
-
-        vol = block.create_volume(
-            oci.core.models.CreateVolumeDetails(
-                availability_domain=ad,
-                compartment_id=compartment,
-                display_name=VOLUME_NAME,
-                size_in_gbs=DATA_VOLUME_GB
-            )
+        volumes = block.list_volumes(
+            compartment_id=compartment,
+            availability_domain=ad
         ).data
 
-    elif vol.size_in_gbs != DATA_VOLUME_GB:
+        vol = next(
+            (
+                v for v in volumes
+                if v.display_name == VOLUME_NAME
+                and v.lifecycle_state != "TERMINATED"
+            ),
+            None
+        )
+
+        if vol is None:
+
+            print(
+                f"Creating {DATA_VOLUME_GB} GB data volume..."
+            )
+
+            vol = block.create_volume(
+                oci.core.models.CreateVolumeDetails(
+                    availability_domain=ad,
+                    compartment_id=compartment,
+                    display_name=VOLUME_NAME,
+                    size_in_gbs=DATA_VOLUME_GB
+                )
+            ).data
+
+    if vol.size_in_gbs != DATA_VOLUME_GB:
 
         raise RuntimeError(
             f"Existing volume size ({vol.size_in_gbs} GB) "
-            f"does not match {DATA_VOLUME_GB} GB."
+            f"does not match requested {DATA_VOLUME_GB} GB."
         )
 
-    # Wait for volume availability
+    # Wait for volume availability.
+
     for _ in range(MAX_VOLUME_WAIT_ATTEMPTS):
 
         vol = block.get_volume(vol.id).data
@@ -116,6 +230,9 @@ def attach_data_volume(
         if vol.lifecycle_state == "FAULTY":
             raise RuntimeError("Block volume is faulty.")
 
+        if vol.lifecycle_state == "TERMINATED":
+            raise RuntimeError("Block volume was terminated.")
+
         time.sleep(WAIT_SECONDS)
 
     else:
@@ -124,7 +241,8 @@ def attach_data_volume(
             "Data volume did not become AVAILABLE in time."
         )
 
-    # Check existing attachments
+    # Check attachments to this instance.
+
     attachments = compute.list_volume_attachments(
         compartment_id=compartment,
         availability_domain=ad,
@@ -153,17 +271,25 @@ def attach_data_volume(
             )
         ).data
 
-    # Wait for attachment
+    # Wait for attachment.
+
     for _ in range(MAX_VOLUME_WAIT_ATTEMPTS):
 
         attachment = compute.get_volume_attachment(
             attachment.id
         ).data
 
-        print("Attachment state:", attachment.lifecycle_state)
+        print(
+            "Attachment state:",
+            attachment.lifecycle_state
+        )
 
         if attachment.lifecycle_state == "ATTACHED":
-            print("100 GB data volume successfully attached.")
+
+            print(
+                "100 GB data volume successfully attached."
+            )
+
             break
 
         if attachment.lifecycle_state == "DETACHED":
@@ -195,7 +321,8 @@ def run_provisioning(config):
     compute = oci.core.ComputeClient(config)
     block = oci.core.BlockstorageClient(config)
 
-    # Get availability domains
+    # Get availability domains.
+
     ads = identity.list_availability_domains(
         compartment_id=config["tenancy"]
     ).data
@@ -203,7 +330,8 @@ def run_provisioning(config):
     if not ads:
         raise RuntimeError("No availability domains found.")
 
-    # Check for existing instance
+    # Check existing instances.
+
     instances = compute.list_instances(
         compartment_id=compartment,
         display_name=INSTANCE_NAME
@@ -227,13 +355,14 @@ def run_provisioning(config):
             f"{vm.id} ({vm.lifecycle_state})"
         )
 
-        # Verify existing shape configuration
         if vm.shape != SHAPE:
+
             raise RuntimeError(
                 f"Existing instance has unexpected shape: {vm.shape}"
             )
 
-        if vm.shape_config:
+        if vm.lifecycle_state == "RUNNING" and vm.shape_config:
+
             actual_ocpus = vm.shape_config.ocpus
             actual_memory = vm.shape_config.memory_in_gbs
 
@@ -241,16 +370,28 @@ def run_provisioning(config):
                 actual_ocpus != OCPUS
                 or actual_memory != MEMORY_GB
             ):
+
                 raise RuntimeError(
                     "Existing instance configuration does not match "
-                    f"requested {OCPUS} OCPU / {MEMORY_GB} GB RAM. "
+                    f"{OCPUS} OCPU / {MEMORY_GB} GB RAM. "
                     "No automatic resizing performed."
                 )
 
         break
 
     # ======================================
-    # CREATE IF NOT FOUND
+    # STORAGE CHECK BEFORE RESOURCE CREATION
+    # ======================================
+
+    existing_data_volume = check_storage_limit(
+        block,
+        compartment,
+        ads,
+        vm is not None
+    )
+
+    # ======================================
+    # CREATE INSTANCE IF NOT FOUND
     # ======================================
 
     if vm is None:
@@ -281,7 +422,6 @@ def run_provisioning(config):
 
                             shape=SHAPE,
 
-                            # A1 FLEX CONFIGURATION
                             shape_config=(
                                 oci.core.models
                                 .LaunchInstanceShapeConfigDetails(
@@ -290,7 +430,6 @@ def run_provisioning(config):
                                 )
                             ),
 
-                            # UBUNTU 24.04 ARM64 IMAGE
                             source_details=(
                                 oci.core.models
                                 .InstanceSourceViaImageDetails(
@@ -300,7 +439,6 @@ def run_provisioning(config):
                                 )
                             ),
 
-                            # NETWORK CONFIGURATION
                             create_vnic_details=(
                                 oci.core.models.CreateVnicDetails(
                                     subnet_id=subnet,
@@ -320,7 +458,10 @@ def run_provisioning(config):
 
                     ad = domain.name
 
-                    print("A1 FLEX INSTANCE REQUEST ACCEPTED!")
+                    print(
+                        "A1 FLEX INSTANCE REQUEST ACCEPTED!"
+                    )
+
                     print("VM OCID:", vm.id)
 
                     break
@@ -399,18 +540,35 @@ def run_provisioning(config):
         )
 
     # ======================================
-    # ATTACH 100 GB DATA VOLUME
+    # ATTACH DATA VOLUME
     # ======================================
+
+    # Only reuse a volume in the VM's availability domain.
+    if (
+        existing_data_volume is not None
+        and existing_data_volume.availability_domain != ad
+    ):
+        raise RuntimeError(
+            "Existing data volume is in a different availability "
+            "domain from the VM. Manual verification required."
+        )
 
     vol = attach_data_volume(
         compute,
         block,
         compartment,
         ad,
-        vm.id
+        vm.id,
+        existing_data_volume
     )
 
-    print("\n========== PROVISIONING COMPLETE ==========")
+    # ======================================
+    # FINAL REPORT
+    # ======================================
+
+    print(
+        "\n========== PROVISIONING COMPLETE =========="
+    )
 
     print("Instance OCID:", vm.id)
     print("Instance name:", INSTANCE_NAME)
@@ -421,10 +579,10 @@ def run_provisioning(config):
 
     if vol:
 
-        print("Data volume:", vol.id)
+        print("Data volume OCID:", vol.id)
         print("Data volume size:", vol.size_in_gbs, "GB")
 
-    print("===========================================")
+    print("============================================")
 
 
 # ==========================================
@@ -476,7 +634,9 @@ def main():
 
         if is_capacity_error(e):
 
-            print("Oracle A1 host capacity unavailable.")
+            print(
+                "Oracle A1 host capacity unavailable."
+            )
 
         else:
 
