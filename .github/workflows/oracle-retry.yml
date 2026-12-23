@@ -1,4 +1,4 @@
-name: Oracle E2.1.Micro Auto Provision
+name: Oracle A1 Flex Auto Provision - Mumbai
 
 on:
   workflow_dispatch:
@@ -7,13 +7,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: oracle-micro-provision
+  group: oracle-a1-flex-provision
   cancel-in-progress: false
 
 jobs:
   provision:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -29,7 +29,13 @@ jobs:
 
       - name: Show workflow trigger information
         run: |
-          echo "Trigger: ${{ github.event_name }}"
+          echo "Oracle A1 Flex provisioning"
+          echo "Region: ap-mumbai-1"
+          echo "Shape: VM.Standard.A1.Flex"
+          echo "OCPU: 2"
+          echo "RAM: 12 GB"
+          echo "Boot Volume: 50 GB"
+          echo "Data Volume: 100 GB"
           echo "UTC time:"
           date -u
 
@@ -39,7 +45,7 @@ jobs:
           OCI_USER: ${{ secrets.OCI_USER }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
-          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_REGION: ap-mumbai-1
           OCI_COMPARTMENT: ${{ secrets.OCI_COMPARTMENT }}
           OCI_SUBNET: ${{ secrets.OCI_SUBNET }}
           OCI_IMAGE: ${{ secrets.OCI_IMAGE }}
