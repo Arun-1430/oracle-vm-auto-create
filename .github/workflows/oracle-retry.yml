@@ -3,7 +3,7 @@ name: Oracle E2.1.Micro Auto Provision
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/5 * * * *'
 
 permissions:
   contents: read
