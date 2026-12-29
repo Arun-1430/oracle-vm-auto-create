@@ -1,3 +1,4 @@
+
 name: Oracle A1 Flex Auto Provision - Mumbai
 
 on:
@@ -13,7 +14,7 @@ concurrency:
 jobs:
   provision:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -25,19 +26,65 @@ jobs:
           python-version: "3.12"
 
       - name: Install OCI SDK
-        run: pip install oci
-
-      - name: Show workflow trigger information
         run: |
-          echo "Oracle A1 Flex provisioning"
+          python -m pip install --upgrade pip
+          pip install oci
+
+      - name: Show workflow information
+        run: |
+          echo "=================================="
+          echo "Oracle A1 Flex Auto Provision"
+          echo "=================================="
           echo "Region: ap-mumbai-1"
           echo "Shape: VM.Standard.A1.Flex"
-          echo "OCPU: 2"
-          echo "RAM: 12 GB"
+          echo "OCPU: 1"
+          echo "RAM: 6 GB"
           echo "Boot Volume: 50 GB"
-          echo "Data Volume: 100 GB"
+          echo "Data Volume: 90 GB"
+          echo "Storage Target: 190 GB"
+          echo "=================================="
           echo "UTC time:"
           date -u
+
+      - name: Validate required secrets
+        env:
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_COMPARTMENT: ${{ secrets.OCI_COMPARTMENT }}
+          OCI_SUBNET: ${{ secrets.OCI_SUBNET }}
+          OCI_IMAGE: ${{ secrets.OCI_IMAGE }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+
+          required = [
+              "OCI_TENANCY",
+              "OCI_USER",
+              "OCI_FINGERPRINT",
+              "OCI_PRIVATE_KEY",
+              "OCI_COMPARTMENT",
+              "OCI_SUBNET",
+              "OCI_IMAGE",
+              "OCI_SSH_PUBLIC_KEY",
+          ]
+
+          missing = [
+              name for name in required
+              if not os.environ.get(name, "").strip()
+          ]
+
+          if missing:
+              print("Missing GitHub secrets:")
+              for name in missing:
+                  print("-", name)
+              sys.exit(1)
+
+          print("All required OCI secrets are configured.")
+          PY
 
       - name: Attempt Oracle provisioning
         env:
@@ -45,9 +92,12 @@ jobs:
           OCI_USER: ${{ secrets.OCI_USER }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+
           OCI_REGION: ap-mumbai-1
+
           OCI_COMPARTMENT: ${{ secrets.OCI_COMPARTMENT }}
           OCI_SUBNET: ${{ secrets.OCI_SUBNET }}
           OCI_IMAGE: ${{ secrets.OCI_IMAGE }}
           OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
-        run: python provision.py
+
+        run: python -u provision.py
